@@ -2,7 +2,7 @@
 
 Checks the FMCSA "Daily FMCSA Publications" lists every day, downloads new PDFs, and collects the email address of every carrier in the lists.
 
-It uses the Python 3 standard library plus one package, `pypdf` to read the PDFs.
+It uses the Python 3 standard library plus one package, `pypdf`, to read the PDFs.
 
 ## What it does
 
@@ -50,7 +50,7 @@ Sending uses the same Google Apps Script web app as the sheet (the `GOOGLE_SHEET
 2. Replace the code with the current `google_sheet.gs` and Save.
 3. In the function list pick `emailStatus` and click Run once. Allow Gmail access when asked.
 4. Click Deploy → Manage deployments → pencil icon → Version: **New version** → Deploy. The Web app URL stays the same.
-5. Run `python3 send_emails.py --check` to see the sender account and the remaining quota.
+5. Run `python3 send_emails.py --check` to see the sender account and the remaining quota. The check first runs a safe probe (`--probe`). The probe sends JSON `null`; the old script fails before it clears the sheet, so the probe never touches the sheet. If the old version is still live, the check fails with exit code 1 and asks for a New version deploy.
 
 Rules:
 
@@ -61,7 +61,8 @@ Rules:
 Commands:
 
 ```bash
-python3 send_emails.py --check        # sender account + remaining quota
+python3 send_emails.py --probe        # safe: new or old script live? (no sheet change)
+python3 send_emails.py --check        # probe + sender account + remaining quota
 python3 send_emails.py --dry-run      # show 3 sample emails, send nothing
 python3 send_emails.py --to me@x.com  # send one test email
 python3 send_emails.py --limit 5      # send to 5 carriers
@@ -102,7 +103,7 @@ Edit the path and the Python path for your machine. Open `fmcsa.log` to see earl
 
 ## Run daily with GitHub Actions
 
-`.github/workflows/main.yml` runs the agent every day, sends the next batch of dispatch emails, uploads the PDFs and `emails.csv` as a workflow artifact, and commits `seen.json`, `emails.csv` and `emailed.json` back to the repository.
+`.github/workflows/fmcsa.yml` runs the agent every day, uploads the PDFs and `emails.csv` as a workflow artifact, and commits the updated `seen.json` and `emails.csv` back to the repository.
 
 If your default branch is protected, enable "Read and write permissions" under Settings → Actions → General → Workflow permissions.
 
@@ -116,4 +117,4 @@ If your default branch is protected, enable "Read and write permissions" under S
 - `send_emails.py`: sends the dispatch emails
 - `emailed.json`: addresses already emailed (created on the first send)
 - `downloads/`: downloaded PDFs
-- `.github/workflows/main.yml`: daily schedule
+- `.github/workflows/fmcsa.yml`: optional daily schedule
