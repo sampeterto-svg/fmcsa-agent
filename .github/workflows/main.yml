@@ -1,1 +1,53 @@
-check
+name: FMCSA daily publications check
+
+on:
+  schedule:
+    - cron: "0 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install pypdf
+        run: pip install -r requirements.txt
+
+      - name: Run FMCSA agent
+        env:
+          GOOGLE_SHEET_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEET_WEBHOOK_URL }}
+        run: python3 fmcsa_agent.py
+
+      - name: Upload downloaded PDFs and emails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmcsa-downloads-${{ github.run_id }}
+          path: |
+            downloads/
+            emails.csv
+          if-no-files-found: ignore
+
+      - name: Commit updated state
+        run: |
+          files=""
+          for f in seen.json emails.csv; do
+            if [ -f "$f" ] && { ! git diff --quiet -- "$f" || [ -z "$(git ls-files "$f")" ]; }; then
+              files="$files $f"
+            fi
+          done
+          if [ -n "$files" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add $files
+            git commit -m "Update FMCSA state and carrier emails"
+            git push
+          fi
