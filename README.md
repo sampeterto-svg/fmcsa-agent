@@ -2,7 +2,7 @@
 
 Checks the FMCSA "Daily FMCSA Publications" lists every day, downloads new PDFs, and collects the email address of every carrier in the lists.
 
-It uses the Python 3 standard library plus one package, `pypdf`, to read the PDFs.
+It uses the Python 3 standard library plus one package, `pypdf` to read the PDFs.
 
 ## What it does
 
@@ -40,6 +40,36 @@ The agent can copy all carrier rows to a Google Sheet at the end of each run.
 
 Each run replaces the tab `FMCSA Carriers` with the full current list and rebuilds the tab `No Email` with the carriers that still have no email. When an email is found on a later run, the carrier moves out of `No Email`. If the variable is not set, the Google Sheet step is skipped. Keep the URL private: anyone with it can write to your sheet.
 
+## Send dispatch emails
+
+`send_emails.py` sends a personalised dispatch offer to every carrier in `emails.csv` that has an email address. It rotates 6 templates, so the wording changes on every email. Each email has the sender name **Sam** and Reply-To `dispatch@ascent-transport.com`.
+
+Sending uses the same Google Apps Script web app as the sheet (the `GOOGLE_SHEET_WEBHOOK_URL` secret). The email is sent from the Google account that deployed the web app.
+
+1. Open the Google Sheet → Extensions → Apps Script.
+2. Replace the code with the current `google_sheet.gs` and Save.
+3. In the function list pick `emailStatus` and click Run once. Allow Gmail access when asked.
+4. Click Deploy → Manage deployments → pencil icon → Version: **New version** → Deploy. The Web app URL stays the same.
+5. Run `python3 send_emails.py --check` to see the sender account and the remaining quota.
+
+Rules:
+
+- `emailed.json` records every address that was emailed. A carrier gets only one email, ever.
+- The Gmail daily quota is about **100 recipients per day** for a free Gmail account and about **1500 per day** for a Google Workspace account. When the quota is reached, the script stops and the next run continues with the remaining carriers.
+- If sending fails (bad address, quota, network), the run prints the error. Bad addresses are skipped and tried again on the next run.
+
+Commands:
+
+```bash
+python3 send_emails.py --check        # sender account + remaining quota
+python3 send_emails.py --dry-run      # show 3 sample emails, send nothing
+python3 send_emails.py --to me@x.com  # send one test email
+python3 send_emails.py --limit 5      # send to 5 carriers
+python3 send_emails.py                # send up to DAILY_LIMIT carriers
+```
+
+`DAILY_LIMIT` defaults to 400. The Gmail quota always has the last word. To send with Gmail SMTP instead (needs `GMAIL_USER` and `GMAIL_APP_PASSWORD`), add `--smtp`.
+
 ## Install
 
 ```bash
@@ -72,7 +102,7 @@ Edit the path and the Python path for your machine. Open `fmcsa.log` to see earl
 
 ## Run daily with GitHub Actions
 
-`.github/workflows/fmcsa.yml` runs the agent every day, uploads the PDFs and `emails.csv` as a workflow artifact, and commits the updated `seen.json` and `emails.csv` back to the repository.
+`.github/workflows/main.yml` runs the agent every day, sends the next batch of dispatch emails, uploads the PDFs and `emails.csv` as a workflow artifact, and commits `seen.json`, `emails.csv` and `emailed.json` back to the repository.
 
 If your default branch is protected, enable "Read and write permissions" under Settings → Actions → General → Workflow permissions.
 
@@ -82,6 +112,8 @@ If your default branch is protected, enable "Read and write permissions" under S
 - `requirements.txt`: the `pypdf` package
 - `seen.json`: lists already handled, as `TYPE:YYYY-MM-DD` (created on the first run)
 - `emails.csv`: all carriers and emails found (created on the first run)
-- `google_sheet.gs`: the Apps Script code for the Google Sheet webhook
+- `google_sheet.gs`: the Apps Script code for the Google Sheet webhook and email sending
+- `send_emails.py`: sends the dispatch emails
+- `emailed.json`: addresses already emailed (created on the first send)
 - `downloads/`: downloaded PDFs
-- `.github/workflows/fmcsa.yml`: optional daily schedule
+- `.github/workflows/main.yml`: daily schedule
