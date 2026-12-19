@@ -24,7 +24,7 @@ jobs:
       - name: Run FMCSA agent
         env:
           GOOGLE_SHEET_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEET_WEBHOOK_URL }}
-        run: python3 fmcsa_agent.py
+        run: python3 fmcsa_agent.py --days 31
 
       - name: Send dispatch emails
         env:
@@ -42,6 +42,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Commit updated state
+        if: always()
         run: |
           files=""
           for f in seen.json emails.csv emailed.json; do
