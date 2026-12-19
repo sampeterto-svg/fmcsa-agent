@@ -147,22 +147,29 @@ def extract_carriers(path: Path, kind: str) -> list[tuple[str, str]]:
     return out
 
 
-def census_request(url: str, retries: int = 3) -> list:
+def census_request(url: str, retries: int = 5) -> list:
     """GET a census query, retrying when the data portal rate-limits us (HTTP 429)."""
-    delay = 5
+    delay = 10
     for attempt in range(retries + 1):
         req = urllib.request.Request(
             url,
             headers={"Accept": "application/json", "User-Agent": "fmcsa-agent/1.0"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=90) as resp:
                 return json.load(resp)
         except urllib.error.HTTPError as exc:
             if exc.code not in (429, 500, 502, 503, 504) or attempt == retries:
                 raise
-            time.sleep(delay)
-            delay *= 2
+            wait = delay
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
+            if retry_after:
+                try:
+                    wait = max(wait, int(retry_after))
+                except ValueError:
+                    pass
+            time.sleep(wait)
+            delay = min(delay * 2, 60)
     return []
 
 
@@ -170,6 +177,11 @@ def lookup_census(usdots: list[str]) -> dict[str, dict]:
     """Look up carriers in the FMCSA Company Census File (no API key needed)."""
     result: dict[str, dict] = {}
     ids = sorted(set(usdots))
+    batches = 0
+    ok = 0
+    failed = 0
+    last_error: Exception | None = None
+    print(f"Looking up {len(ids)} carrier(s) in the FMCSA census file ...")
     for i in range(0, len(ids), CENSUS_BATCH):
         chunk = ids[i : i + CENSUS_BATCH]
         where = "dot_number in(" + ",".join(f"'{x}'" for x in chunk) + ")"
@@ -180,13 +192,27 @@ def lookup_census(usdots: list[str]) -> dict[str, dict]:
                 "$limit": "1000",
             }
         )
-        records = census_request(f"{CENSUS_URL}?{params}")
+        batches += 1
+        try:
+            records = census_request(f"{CENSUS_URL}?{params}")
+        except Exception as exc:
+            failed += 1
+            last_error = exc
+            print(f"Warning: census batch {batches} failed: {exc}", file=sys.stderr)
+            continue
+        ok += 1
         for rec in records:
             dot = str(rec.get("dot_number", ""))
             if dot:
                 result[dot] = rec
-        if i + CENSUS_BATCH < len(ids):
-            time.sleep(1)
+        time.sleep(2)
+    if failed and not ok:
+        raise last_error if last_error else RuntimeError("all census batches failed")
+    if failed:
+        print(
+            f"Warning: {failed} of {batches} census batch(es) failed; those emails are retried on the next run.",
+            file=sys.stderr,
+        )
     return result
 
 
