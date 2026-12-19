@@ -3,8 +3,9 @@
 and collect carrier email addresses for all carriers in the lists.
 
 Usage:
-    python3 fmcsa_agent.py              # normal run
+    python3 fmcsa_agent.py              # normal run (last 8 days)
     python3 fmcsa_agent.py --refresh    # also retry old carriers with no email
+    python3 fmcsa_agent.py --days 30    # check the last N days (backfill)
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -145,6 +147,25 @@ def extract_carriers(path: Path, kind: str) -> list[tuple[str, str]]:
     return out
 
 
+def census_request(url: str, retries: int = 3) -> list:
+    """GET a census query, retrying when the data portal rate-limits us (HTTP 429)."""
+    delay = 5
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(
+            url,
+            headers={"Accept": "application/json", "User-Agent": "fmcsa-agent/1.0"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (429, 500, 502, 503, 504) or attempt == retries:
+                raise
+            time.sleep(delay)
+            delay *= 2
+    return []
+
+
 def lookup_census(usdots: list[str]) -> dict[str, dict]:
     """Look up carriers in the FMCSA Company Census File (no API key needed)."""
     result: dict[str, dict] = {}
@@ -159,15 +180,13 @@ def lookup_census(usdots: list[str]) -> dict[str, dict]:
                 "$limit": "1000",
             }
         )
-        req = urllib.request.Request(
-            f"{CENSUS_URL}?{params}",
-            headers={"Accept": "application/json", "User-Agent": "fmcsa-agent/1.0"},
-        )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            for rec in json.load(resp):
-                dot = str(rec.get("dot_number", ""))
-                if dot:
-                    result[dot] = rec
+        records = census_request(f"{CENSUS_URL}?{params}")
+        for rec in records:
+            dot = str(rec.get("dot_number", ""))
+            if dot:
+                result[dot] = rec
+        if i + CENSUS_BATCH < len(ids):
+            time.sleep(1)
     return result
 
 
@@ -373,17 +392,47 @@ def process_emails(new_list_keys: set[tuple[str, str]], refresh: bool) -> int:
 # ---------------------------------------------------------------- main
 
 
+def date_chunks(start: date, end: date, size: int = MAX_RANGE_DAYS) -> list[tuple[date, date]]:
+    """Split a date range into pieces of at most `size` days (inclusive)."""
+    chunks = []
+    cur = start
+    while cur <= end:
+        chunk_end = min(cur + timedelta(days=size - 1), end)
+        chunks.append((cur, chunk_end))
+        cur = chunk_end + timedelta(days=1)
+    return chunks
+
+
 def main() -> int:
-    refresh = "--refresh" in sys.argv[1:]
+    args = sys.argv[1:]
+    refresh = "--refresh" in args
+    days = MAX_RANGE_DAYS
+    if "--days" in args:
+        try:
+            days = max(1, int(args[args.index("--days") + 1]))
+        except (IndexError, ValueError):
+            print("Error: --days needs a number, e.g. --days 30", file=sys.stderr)
+            return 1
     today = date.today()
-    start = max(today - timedelta(days=MAX_RANGE_DAYS - 1), EARLIEST_DATE)
+    start = max(today - timedelta(days=days - 1), EARLIEST_DATE)
     end = today
     print(f"Checking FMCSA publications from {start} to {end} ...")
 
-    try:
-        data = fetch_publications(start, end)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-        print(f"Error: could not fetch the publication list: {exc}", file=sys.stderr)
+    data: dict[str, list] = {api_key: [] for api_key, _, _ in TYPES}
+    fetch_failed = False
+    for chunk_start, chunk_end in date_chunks(start, end):
+        try:
+            part = fetch_publications(chunk_start, chunk_end)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+            print(
+                f"Error: could not fetch the publication list for {chunk_start} to {chunk_end}: {exc}",
+                file=sys.stderr,
+            )
+            fetch_failed = True
+            continue
+        for api_key in data:
+            data[api_key].extend(part.get(api_key) or [])
+    if fetch_failed and not any(data.values()):
         return 1
 
     DOWNLOADS_DIR.mkdir(exist_ok=True)
@@ -427,7 +476,7 @@ def main() -> int:
         print("No new FMCSA lists.")
 
     email_rc = process_emails(new_list_keys, refresh)
-    return 1 if (failed or email_rc) else 0
+    return 1 if (failed or fetch_failed or email_rc) else 0
 
 
 if __name__ == "__main__":
