@@ -26,11 +26,6 @@ jobs:
           GOOGLE_SHEET_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEET_WEBHOOK_URL }}
         run: python3 fmcsa_agent.py --days 31
 
-      - name: Send dispatch emails
-        env:
-          GOOGLE_SHEET_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEET_WEBHOOK_URL }}
-        run: python3 send_emails.py
-
       - name: Upload downloaded PDFs and emails
         if: always()
         uses: actions/upload-artifact@v4
@@ -45,7 +40,7 @@ jobs:
         if: always()
         run: |
           files=""
-          for f in seen.json emails.csv emailed.json; do
+          for f in seen.json emails.csv; do
             if [ -f "$f" ] && { ! git diff --quiet -- "$f" || [ -z "$(git ls-files "$f")" ]; }; then
               files="$files $f"
             fi

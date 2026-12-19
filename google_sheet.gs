@@ -1,35 +1,26 @@
 /**
  * Google Apps Script for the FMCSA agent.
  *
- * It does two jobs through one Web app URL:
- *   1. Sheet update: POST { rows: [...] } -> rewrites "FMCSA Carriers" and "No Email".
- *   2. Email sending: POST { action: "sendEmails", emails: [...] } -> sends through
- *      the Gmail account that owns this script, with the sender name and Reply-To below.
- *   Also POST { action: "emailStatus" } -> returns the sender account and the remaining
- *   daily email quota.
+ * It does one job through one Web app URL:
+ *   Sheet update: POST { rows: [...] } -> rewrites "FMCSA Carriers" and "No Email".
  *
  * Setup:
  *   1. Open your Google Sheet -> Extensions -> Apps Script.
  *   2. Paste this file, then Save.
- *   3. In the function list pick "emailStatus" and click Run once. Allow Gmail access.
+ *   3. In the function list pick any function and click Run once. Allow access.
  *   4. Deploy -> Manage deployments -> pencil icon -> Version: New version -> Deploy.
- *      (Use "New deployment" the first time; keep Execute as: Me, Access: Anyone.)
- *   5. Copy the Web app URL into the GOOGLE_SHEET_WEBHOOK_URL secret.
+ *      (Use "New deployment" the first time; set Execute as: Me, Access: Anyone.)
+ *   5. Copy the Web app URL into the GOOGLE_SHEET_WEBHOOK_URL secret/variable.
  *
- * The email is sent from the Google account that deployed the web app.
- * Quota: about 100 recipients per day for a free Gmail account,
- * about 1500 per day for a Google Workspace account.
+ * The sheet is identified by the SHEET_ID script property (set it to the
+ * spreadsheet id, e.g. 1oIuT68PqSrGumkS8qcjK9WtLRvUmN34Tiq97if4m11E),
+ * or by binding this script to the spreadsheet.
  */
-
-var SENDER_NAME = 'Sam';
-var REPLY_TO = 'dispatch@ascent-transport.com';
 
 function doPost(e) {
   try {
     var payload = JSON.parse(e.postData.contents);
     var action = payload.action || 'updateSheet';
-    if (action === 'emailStatus') return json(emailStatus());
-    if (action === 'sendEmails') return json(sendEmails(payload));
     if (action === 'updateSheet') return json(updateSheet(payload));
     throw new Error('Unknown action: ' + action);
   } catch (err) {
@@ -40,52 +31,6 @@ function doPost(e) {
 function json(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
-}
-
-function emailStatus() {
-  var account = '';
-  try {
-    account = Session.getActiveUser().getEmail() || Session.getEffectiveUser().getEmail();
-  } catch (err) {
-    account = '';
-  }
-  return {
-    ok: true,
-    account: account,
-    remaining: MailApp.getRemainingDailyQuota()
-  };
-}
-
-function sendEmails(payload) {
-  var emails = payload.emails || [];
-  if (!emails.length) throw new Error('No emails in payload.');
-  var name = payload.senderName || SENDER_NAME;
-  var replyTo = payload.replyTo || REPLY_TO;
-  var sent = [];
-  var failed = [];
-  var remaining = MailApp.getRemainingDailyQuota();
-  for (var i = 0; i < emails.length; i++) {
-    var m = emails[i];
-    if (remaining <= 0) {
-      failed.push({ to: m.to, error: 'Daily quota reached' });
-      continue;
-    }
-    try {
-      MailApp.sendEmail({
-        to: m.to,
-        subject: m.subject,
-        body: m.text,
-        htmlBody: m.html,
-        name: name,
-        replyTo: replyTo
-      });
-      sent.push(m.to);
-    } catch (err) {
-      failed.push({ to: m.to, error: String(err) });
-    }
-    remaining = MailApp.getRemainingDailyQuota();
-  }
-  return { ok: true, sent: sent, failed: failed, remaining: remaining };
 }
 
 function updateSheet(payload) {
