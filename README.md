@@ -6,13 +6,13 @@ It uses the Python 3 standard library plus one package, `pypdf`, to read the PDF
 
 ## What it does
 
-1. Asks the public API for the last 8 days (UTC date of the machine), ending today.
+1. Asks the public API for the last 8 days (UTC date of the machine), ending today. With `--days N` it checks the last N days and splits the range into calls of at most 8 days.
 2. Compares the list with `seen.json`, the local state file.
 3. Downloads each new PDF into `downloads/` right away (the download links expire in about 15 minutes).
 4. Reads the USDOT number of each carrier from every PDF in `downloads/`:
    - `REGISTER`: rows of the FMCSA Daily Register tables (file name like `REGISTER20261217.pdf`)
    - `BFF`: Broker & Freight Forwarder: Financial Security Notices (file name like `BFF20261216.pdf`)
-5. Looks up each USDOT number in the FMCSA Company Census File on data.transportation.gov (free, no API key) and takes the `email_address` field.
+5. Looks up each USDOT number in the FMCSA Company Census File on data.transportation.gov (free, no API key) and takes the `email_address` field. If the portal answers HTTP 429 (too many requests), the agent waits and retries up to 3 times.
 6. Writes all carriers to `emails.csv` with these columns: `list_type, list_date, usdot_number, legal_name, email`.
 7. Prints the new items (type, date, file path) and, for each new list, every carrier with its email. If nothing is new, it prints `No new FMCSA lists.`
 
@@ -80,7 +80,8 @@ pip install -r requirements.txt
 ## Run once
 
 ```bash
-python3 fmcsa_agent.py
+python3 fmcsa_agent.py            # last 8 days
+python3 fmcsa_agent.py --days 31  # backfill: last 31 days, in 8-day API calls
 ```
 
 The agent exits with code 1 if the list cannot be fetched, a download fails, or the census lookup fails.
@@ -103,7 +104,7 @@ Edit the path and the Python path for your machine. Open `fmcsa.log` to see earl
 
 ## Run daily with GitHub Actions
 
-`.github/workflows/fmcsa.yml` runs the agent every day, uploads the PDFs and `emails.csv` as a workflow artifact, and commits the updated `seen.json` and `emails.csv` back to the repository.
+`.github/workflows/main.yml` runs the agent with `--days 31` every day, uploads the PDFs and `emails.csv` as a workflow artifact, and commits the updated `seen.json`, `emails.csv` and `emailed.json` back to the repository. The commit step runs even if email sending fails.
 
 If your default branch is protected, enable "Read and write permissions" under Settings → Actions → General → Workflow permissions.
 
@@ -117,4 +118,4 @@ If your default branch is protected, enable "Read and write permissions" under S
 - `send_emails.py`: sends the dispatch emails
 - `emailed.json`: addresses already emailed (created on the first send)
 - `downloads/`: downloaded PDFs
-- `.github/workflows/fmcsa.yml`: optional daily schedule
+- `.github/workflows/main.yml`: daily schedule with `--days 31`
