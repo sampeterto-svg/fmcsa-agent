@@ -23,7 +23,7 @@ import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
 
-socket.setdefaulttimeout(30)
+socket.setdefaulttimeout(15)
 
 try:
     from pypdf import PdfReader
@@ -151,19 +151,26 @@ def extract_carriers(path: Path, kind: str) -> list[tuple[str, str]]:
 
 
 def census_request(url: str, retries: int = 2) -> list:
-    """GET a census query, retrying when the data portal rate-limits us (HTTP 429)."""
-    delay = 10
-    for attempt in range(retries + 1):
+    """GET a census query, retrying when the data portal rate-limits us (HTTP 429).
+
+    Without an app token the portal aggressively throttles, so on GitHub (no token)
+    we do a single short attempt and give up on 429 instead of blocking the run
+    for minutes. Carriers that miss out are retried on the next run.
+    """
+    token = os.environ.get("SOCRATA_APP_TOKEN") or os.environ.get("FMCSA_APP_TOKEN")
+    has_token = bool(token and token.strip())
+    effective_retries = retries if has_token else 0
+    delay = 5
+    for attempt in range(effective_retries + 1):
         headers = {"Accept": "application/json", "User-Agent": "fmcsa-agent/1.0"}
-        token = os.environ.get("SOCRATA_APP_TOKEN") or os.environ.get("FMCSA_APP_TOKEN")
-        if token:
+        if has_token:
             headers["X-App-Token"] = token.strip()
         req = urllib.request.Request(url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=15) as resp:
                 return json.load(resp)
         except urllib.error.HTTPError as exc:
-            if exc.code not in (429, 500, 502, 503, 504) or attempt == retries:
+            if exc.code not in (429, 500, 502, 503, 504) or attempt == effective_retries:
                 raise
             wait = delay
             retry_after = exc.headers.get("Retry-After") if exc.headers else None
@@ -173,7 +180,7 @@ def census_request(url: str, retries: int = 2) -> list:
                 except ValueError:
                     pass
             time.sleep(wait)
-            delay = min(delay * 2, 30)
+            delay = min(delay * 2, 15)
     return []
 
 
@@ -189,7 +196,7 @@ def lookup_census(usdots: list[str]) -> dict[str, dict]:
     for i in range(0, len(ids), CENSUS_BATCH):
         chunk = ids[i : i + CENSUS_BATCH]
         where = "dot_number in(" + ",".join(f"'{x}'" for x in chunk) + ")"
-        params = urllib.parse.urlencode(
+        params = urllib.parse.urencode(
             {
                 "$where": where,
                 "$select": "dot_number,legal_name,email_address",
@@ -325,9 +332,9 @@ def process_emails(new_list_keys: set[tuple[str, str]], refresh: bool) -> int:
                 key = (kind, day, usdot)
                 if key not in rows:
                     rows[key] = {
-                        "type": kind,
-                        "date": day,
-                        "usdot": usdot,
+                        "type": key[0],
+                        "date": key[1],
+                        "usdot": key[2],
                         "legal_name": name,
                         "email": "",
                     }
