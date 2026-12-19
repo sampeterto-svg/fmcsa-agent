@@ -196,7 +196,7 @@ def lookup_census(usdots: list[str]) -> dict[str, dict]:
     for i in range(0, len(ids), CENSUS_BATCH):
         chunk = ids[i : i + CENSUS_BATCH]
         where = "dot_number in(" + ",".join(f"'{x}'" for x in chunk) + ")"
-        params = urllib.parse.urencode(
+        params = urllib.parse.urlencode(
             {
                 "$where": where,
                 "$select": "dot_number,legal_name,email_address",
@@ -332,9 +332,9 @@ def process_emails(new_list_keys: set[tuple[str, str]], refresh: bool) -> int:
                 key = (kind, day, usdot)
                 if key not in rows:
                     rows[key] = {
-                        "type": key[0],
-                        "date": key[1],
-                        "usdot": key[2],
+                        "type": kind,
+                        "date": day,
+                        "usdot": usdot,
                         "legal_name": name,
                         "email": "",
                     }
