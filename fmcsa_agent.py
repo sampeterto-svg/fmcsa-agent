@@ -10,6 +10,7 @@ Usage:
 
 from __future__ import annotations
 
+import base64
 import csv
 import json
 import os
@@ -31,10 +32,10 @@ except ImportError:  # the download step still works without pypdf
     PdfReader = None
 
 API_URL = "https://motus.dot.gov/api/report/getSignedUrlByTypeAndDateRange"
-CENSUS_URL = "https://data.transportation.gov/resource/az4n-8mr2.json"
+CENSUS_URL = "https://data.transportation.gov/api/v3/views/az4n-8mr2/export.csv"
 EARLIEST_DATE = date(2022, 9, 27)
 MAX_RANGE_DAYS = 8  # API limit, counted inclusive of both ends
-CENSUS_BATCH = 60
+CENSUS_BATCH = 100
 SHEET_WEBHOOK_ENV = "GOOGLE_SHEET_WEBHOOK_URL"
 
 # (JSON key in the API response, short type name, human readable label)
@@ -150,42 +151,37 @@ def extract_carriers(path: Path, kind: str) -> list[tuple[str, str]]:
     return out
 
 
-def census_request(url: str, retries: int = 2) -> list:
-    """GET a census query, retrying when the data portal rate-limits us (HTTP 429).
-
-    Without an app token the portal aggressively throttles, so on GitHub (no token)
-    we do a single short attempt and give up on 429 instead of blocking the run
-    for minutes. Carriers that miss out are retried on the next run.
-    """
-    token = os.environ.get("SOCRATA_APP_TOKEN") or os.environ.get("FMCSA_APP_TOKEN")
-    has_token = bool(token and token.strip())
-    effective_retries = retries if has_token else 0
+def census_request(url: str, retries: int = 2, timeout: int = 150) -> list:
+    """GET a SODA3 census export (CSV) and return rows as dicts with lowercase keys."""
+    headers = {"User-Agent": "fmcsa-agent/1.0", "Accept": "text/csv"}
+    token = (os.environ.get("SOCRATA_APP_TOKEN") or "").strip()
+    if token:
+        headers["X-App-Token"] = token
+    key_id = (os.environ.get("SOCRATA_API_KEY_ID") or "").strip()
+    key_secret = (os.environ.get("SOCRATA_API_KEY_SECRET") or "").strip()
+    if key_id and key_secret:
+        headers["Authorization"] = "Basic " + base64.b64encode(f"{key_id}:{key_secret}".encode()).decode()
     delay = 5
-    for attempt in range(effective_retries + 1):
-        headers = {"Accept": "application/json", "User-Agent": "fmcsa-agent/1.0"}
-        if has_token:
-            headers["X-App-Token"] = token.strip()
+    for attempt in range(retries + 1):
         req = urllib.request.Request(url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                return json.load(resp)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                text = resp.read().decode("utf-8-sig", errors="replace")
+            reader = csv.DictReader(text.splitlines())
+            return [{(k or "").strip().lower(): v for k, v in row.items()} for row in reader]
         except urllib.error.HTTPError as exc:
-            if exc.code not in (429, 500, 502, 503, 504) or attempt == effective_retries:
+            if exc.code not in (429, 500, 502, 503, 504) or attempt == retries:
                 raise
-            wait = delay
-            retry_after = exc.headers.get("Retry-After") if exc.headers else None
-            if retry_after:
-                try:
-                    wait = max(wait, int(retry_after))
-                except ValueError:
-                    pass
-            time.sleep(wait)
-            delay = min(delay * 2, 15)
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if attempt == retries:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 20)
     return []
 
 
 def lookup_census(usdots: list[str]) -> dict[str, dict]:
-    """Look up carriers in the FMCSA Company Census File (no API key needed)."""
+    """Look up carriers in the FMCSA Company Census File via the SODA3 export endpoint."""
     result: dict[str, dict] = {}
     ids = sorted(set(usdots))
     batches = 0
@@ -193,19 +189,23 @@ def lookup_census(usdots: list[str]) -> dict[str, dict]:
     failed = 0
     last_error: Exception | None = None
     print(f"Looking up {len(ids)} carrier(s) in the FMCSA census file ...")
+
+    def fetch_chunk(chunk: list[str]) -> list:
+        query = "SELECT dot_number, email_address WHERE dot_number IN (" + ",".join(f"'{x}'" for x in chunk) + ")"
+        url = CENSUS_URL + "?" + urllib.parse.urlencode({"query": query})
+        try:
+            return census_request(url)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 400 and len(chunk) > 10:
+                mid = len(chunk) // 2
+                return fetch_chunk(chunk[:mid]) + fetch_chunk(chunk[mid:])
+            raise
+
     for i in range(0, len(ids), CENSUS_BATCH):
         chunk = ids[i : i + CENSUS_BATCH]
-        where = "dot_number in(" + ",".join(f"'{x}'" for x in chunk) + ")"
-        params = urllib.parse.urlencode(
-            {
-                "$where": where,
-                "$select": "dot_number,legal_name,email_address",
-                "$limit": "1000",
-            }
-        )
         batches += 1
         try:
-            records = census_request(f"{CENSUS_URL}?{params}")
+            records = fetch_chunk(chunk)
         except Exception as exc:
             failed += 1
             last_error = exc
@@ -216,7 +216,6 @@ def lookup_census(usdots: list[str]) -> dict[str, dict]:
             dot = str(rec.get("dot_number", ""))
             if dot:
                 result[dot] = rec
-        time.sleep(2)
     if failed and not ok:
         raise last_error if last_error else RuntimeError("all census batches failed")
     if failed:
